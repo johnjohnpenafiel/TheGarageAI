@@ -1,8 +1,16 @@
-"""Email bodies — plain inline-styled HTML plus a text alternative.
+"""Email bodies — inline-styled HTML plus a text alternative.
 
-Email clients ignore external CSS and most modern layout, so these stay
-table-free single-column blocks with inline styles in the public site's
-palette (dark gray ground, orange accent, mono chrome).
+Email clients ignore external CSS and most modern layout, so the content is
+a single-column block with inline styles in the public site's palette (dark
+gray ground, orange accent, mono chrome).
+
+The shell is a full HTML document, not a fragment: a bare dark <div> gets
+dropped onto the client's default white page, which shows as white frames
+around the email (Apple Mail on iPhone/iPad). So the dark ground is set on
+every layer a client might paint — <html>, <body> (style + bgcolor), and a
+100%-width wrapper table (Gmail strips <body> styles but keeps tables) —
+and `color-scheme: dark` tells Apple Mail the email is already dark so it
+doesn't recolor it.
 """
 from html import escape
 
@@ -18,11 +26,31 @@ _SANS = "Archivo, Helvetica, Arial, sans-serif"
 
 def _shell(inner: str) -> str:
     return (
-        f'<div style="background:{_BG};padding:32px 24px;font-family:{_SANS};color:{_INK}">'
-        f'<div style="max-width:560px;margin:0 auto">'
+        "<!DOCTYPE html>"
+        '<html lang="en" style="margin:0;padding:0;background:' + _BG + '">'
+        "<head>"
+        '<meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<meta name="color-scheme" content="dark">'
+        '<meta name="supported-color-schemes" content="dark">'
+        "<style>"
+        ":root{color-scheme:dark;supported-color-schemes:dark}"
+        f"html,body{{margin:0!important;padding:0!important;background:{_BG}!important;"
+        "width:100%!important;min-height:100%}"
+        "</style>"
+        "</head>"
+        f'<body bgcolor="{_BG}" style="margin:0;padding:0;background:{_BG};'
+        "width:100%;-webkit-text-size-adjust:100%;-ms-text-size-adjust:100%\">"
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
+        f'bgcolor="{_BG}" style="width:100%;background:{_BG};border-collapse:collapse">'
+        f'<tr><td align="center" bgcolor="{_BG}" style="padding:32px 24px;background:{_BG};'
+        f'font-family:{_SANS};color:{_INK}">'
+        f'<div style="max-width:560px;margin:0 auto;text-align:left">'
         f'<div style="font-family:{_MONO};font-size:12px;letter-spacing:.18em;'
         f'text-transform:uppercase;color:{_ORANGE};margin-bottom:24px">The Garage AI</div>'
-        f"{inner}</div></div>"
+        f"{inner}</div>"
+        "</td></tr></table>"
+        "</body></html>"
     )
 
 
