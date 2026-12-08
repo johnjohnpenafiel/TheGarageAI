@@ -2,6 +2,42 @@ export interface PipelineStatus {
   last_run_at: string | null;
   next_run_at: string | null;
   state: "idle" | "running";
+  /** Latest scheduled 08:00 slot with no scheduled run recorded (the job
+   *  never fired), else null. Optional so optimistic local states can omit it. */
+  missed_run_at?: string | null;
+}
+
+/** Formats the dashboard can run on demand. */
+export type RunFormat = "Brief" | "Deep Dive" | "Roundup";
+
+export type RunOutcome =
+  | "running"
+  | "published"
+  | "pending_review"
+  | "skipped"
+  | "failed";
+
+export interface PipelineRun {
+  id: string;
+  trigger: "scheduled" | "manual";
+  format: string;
+  started_at: string;
+  finished_at: string | null;
+  outcome: RunOutcome;
+  skip_reason: string | null;
+  error: string | null;
+  writer_attempts: number | null;
+  post_id: string | null;
+}
+
+export async function listPipelineRuns(limit = 8): Promise<PipelineRun[]> {
+  const res = await fetch(`/api/pipeline/runs?limit=${limit}`, {
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    throw new Error(`Pipeline runs fetch failed: ${res.status}`);
+  }
+  return res.json();
 }
 
 export async function getPipelineStatus(): Promise<PipelineStatus> {
@@ -265,9 +301,13 @@ export class PipelineConflictError extends Error {
   }
 }
 
-export async function triggerPipelineRun(): Promise<PipelineRunResult> {
+export async function triggerPipelineRun(
+  format: RunFormat,
+): Promise<PipelineRunResult> {
   const res = await fetch("/api/pipeline/run", {
     method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ format }),
     cache: "no-store",
   });
   if (res.status === 409) {

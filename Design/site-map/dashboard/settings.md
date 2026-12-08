@@ -14,9 +14,10 @@ Settings
 ├── Pipeline Card
 │   ├── Card Label              ← "PIPELINE"
 │   ├── Cadence Readout         ← "MON · THU · FRI AT 8:00 AM" + "fixed in code" note
-│   ├── Trigger Manual Run Button  ← primary; "Running…" while in flight
+│   ├── Run Format Picker       ← Brief / Deep Dive / Roundup (shared RunFormatPicker)
+│   ├── Run Button              ← primary "Run <format>"; "Running…" while in flight
 │   ├── Run Timestamps          ← Last Run / Next Run pair
-│   ├── Run Result Line         ← success (published slug) or warning (skipped + reason)
+│   ├── Run Result Line         ← success (published / sent-to-review slug) or warning (skipped + reason)
 │   └── Run Error Line          ← incl. "Pipeline already running" conflict
 └── Session Card
     ├── Card Label              ← "SESSION"

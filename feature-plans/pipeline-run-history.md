@@ -61,23 +61,23 @@ admin, so a failure like the Dec 7 Brief can never go unnoticed again.
   contract change — confirmed by the user 2026-12-07 (plan approval)
 
 ## Tasks
-- [ ] PLANNING.md + PLANNING-decisions.md: pipeline_runs table, alerting, run-record behavior, manual Roundup
-- [ ] `PipelineRun` model + Alembic migration
-- [ ] Run-recorder service: start row (own commit) → finish row (own session) on success / skip / failure
-- [ ] Writer exposes attempt count; recorded on the run
-- [ ] Wire recorder into scheduler job (news + Roundup) and manual /pipeline/run
-- [ ] Alert email template + send on scheduled failed/skipped (fail-soft)
-- [ ] GET /pipeline/runs endpoint + schema
-- [ ] POST /pipeline/run accepts "Roundup" → run_roundup
-- [ ] Next.js proxy: forward the run body; add runs proxy route; api.ts clients
-- [ ] Dashboard "Run now": Brief / Deep Dive / Roundup picker
-- [ ] Dashboard Overview: Last-run readout + recent-runs list + missed-run flag
-- [ ] Backend tests: recorder (crash survives rollback), scheduler wiring, alert send/skip, endpoint auth, manual Roundup
-- [ ] Frontend tests: missed-run logic, outcome rendering, run body forwarded
-- [ ] Update Design/site-map for the Overview changes
+- [x] PLANNING.md + PLANNING-decisions.md: pipeline_runs table, alerting, run-record behavior, manual Roundup
+- [x] `PipelineRun` model + Alembic migration
+- [x] Run-recorder service: start row (own commit) → finish row (own session) on success / skip / failure
+- [x] Writer exposes attempt count; recorded on the run
+- [x] Wire recorder into scheduler job (news + Roundup) and manual /pipeline/run
+- [x] Alert email template + send on scheduled failed/skipped (fail-soft)
+- [x] GET /pipeline/runs endpoint + schema
+- [x] POST /pipeline/run accepts "Roundup" → run_roundup
+- [x] Next.js proxy: forward the run body; add runs proxy route; api.ts clients
+- [x] Dashboard "Run now": Brief / Deep Dive / Roundup picker
+- [x] Dashboard Overview: Last-run readout + recent-runs list + missed-run flag
+- [x] Backend tests: recorder (crash survives rollback), scheduler wiring, alert send/skip, endpoint auth, manual Roundup
+- [x] Frontend tests: missed-run logic, outcome rendering, run body forwarded
+- [x] Update Design/site-map for the Overview changes
 
 ## Verification
-- [ ] Full backend suite + frontend typecheck/lint/tests green
-- [ ] Local: force a writer failure → failed row + alert logged (sender seam, no real send)
-- [ ] Local: dashboard renders last run / recent runs / missed state / format picker (screenshot)
+- [x] Full backend suite + frontend typecheck/lint/tests green
+- [x] Local: force a writer failure → failed row + alert logged (sender seam, no real send)
+- [x] Local: dashboard renders last run / recent runs / missed state / format picker (screenshot)
 - [ ] Prod after deploy: Thursday's 08:00 Deep Dive appears as a run row on the dashboard
