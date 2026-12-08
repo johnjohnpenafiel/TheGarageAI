@@ -1,16 +1,21 @@
 import json
 import logging
 import os
+from collections.abc import Callable
+from typing import TypeVar
 
 import anthropic
 from pydantic import ValidationError
 
 from schemas.blog_writer import GeneratedPost, GeneratedSource, RoundupDraft
 from services.news_fetcher import Article
+from services.tool_schema import strict_tool
 from taxonomy import STORY_TYPES
 
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 # claude-sonnet-4-20250514 was retired by Anthropic (404 as of 2026-07-06, killed
 # the Mon Jul 6 scheduled run). claude-sonnet-5 is the designated replacement;
@@ -26,6 +31,13 @@ MAX_TOKENS = 4096
 # fields into the request JSON, which the API accepts fine.
 THINKING_BODY = {"thinking": {"type": "disabled"}}
 TOOL_NAME = "submit_post"
+
+# How many times to ask Claude for a post before giving up. Strict tool mode
+# guarantees the required fields, but a response can still fail our own
+# checks (slug shape, tag count, text lengths) or come back without a tool
+# call — one bad response must not cost the whole scheduled run (2026-12-07).
+# API errors (rate limits, 5xx, timeouts) are retried by the SDK itself.
+MAX_ATTEMPTS = 3
 
 # Editorial point of view — threads through every post (PLANNING.md → v2 POV).
 POV_BLOCK = """Editorial point of view — operator-first, proof-over-hype:
@@ -162,11 +174,7 @@ def _build_tool_schema() -> dict:
     required = schema.setdefault("required", [])
     if "story_type" not in required:
         required.append("story_type")
-    return {
-        "name": TOOL_NAME,
-        "description": "Submit the finished blog post for publication.",
-        "input_schema": schema,
-    }
+    return strict_tool(TOOL_NAME, "Submit the finished blog post for publication.", schema)
 
 
 SUBMIT_POST_TOOL = _build_tool_schema()
@@ -207,6 +215,61 @@ def _extract_tool_input(response, tool_name: str = TOOL_NAME) -> dict:
     )
 
 
+def _generate_with_retries(
+    client: anthropic.Anthropic,
+    *,
+    tool: dict,
+    prompt: str,
+    parse: Callable[[dict], T],
+    label: str,
+) -> T:
+    """Call Claude with a forced tool call and parse the result, retrying up to
+    MAX_ATTEMPTS times when the response is unusable (no tool call, or input
+    that fails validation). Raises the last BlogWriterError if every attempt fails."""
+    last_error: BlogWriterError | None = None
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        response = client.messages.create(
+            model=MODEL,
+            max_tokens=MAX_TOKENS,
+            extra_body=THINKING_BODY,
+            tools=[tool],
+            tool_choice={"type": "tool", "name": tool["name"]},
+            messages=[{"role": "user", "content": prompt}],
+        )
+        try:
+            return parse(_extract_tool_input(response, tool["name"]))
+        except BlogWriterError as exc:
+            last_error = exc
+            logger.warning(
+                "%s attempt %d/%d unusable (stop_reason=%r): %s",
+                label,
+                attempt,
+                MAX_ATTEMPTS,
+                getattr(response, "stop_reason", None),
+                exc,
+            )
+    assert last_error is not None
+    raise last_error
+
+
+def _parse_post(tool_input: dict) -> GeneratedPost:
+    try:
+        return GeneratedPost.model_validate(tool_input)
+    except ValidationError as exc:
+        raise BlogWriterError(
+            f"Claude response failed GeneratedPost validation: {exc}"
+        ) from exc
+
+
+def _parse_roundup(tool_input: dict) -> RoundupDraft:
+    try:
+        return RoundupDraft.model_validate(tool_input)
+    except ValidationError as exc:
+        raise BlogWriterError(
+            f"Claude roundup failed RoundupDraft validation: {exc}"
+        ) from exc
+
+
 def generate_post(
     articles: list[Article],
     *,
@@ -230,23 +293,13 @@ def generate_post(
         bool(feedback and feedback.strip()),
     )
 
-    response = client.messages.create(
-        model=MODEL,
-        max_tokens=MAX_TOKENS,
-        extra_body=THINKING_BODY,
-        tools=[SUBMIT_POST_TOOL],
-        tool_choice={"type": "tool", "name": TOOL_NAME},
-        messages=[{"role": "user", "content": prompt}],
+    post = _generate_with_retries(
+        client,
+        tool=SUBMIT_POST_TOOL,
+        prompt=prompt,
+        parse=_parse_post,
+        label=f"{format} generation",
     )
-
-    tool_input = _extract_tool_input(response)
-
-    try:
-        post = GeneratedPost.model_validate(tool_input)
-    except ValidationError as exc:
-        raise BlogWriterError(
-            f"Claude response failed GeneratedPost validation: {exc}"
-        ) from exc
 
     logger.info(
         "Claude returned valid post: slug=%s, tags=%s, story_type=%s",
@@ -286,11 +339,11 @@ Call the submit_roundup tool with your finished roundup."""
 
 
 def _build_roundup_tool_schema() -> dict:
-    return {
-        "name": ROUNDUP_TOOL_NAME,
-        "description": "Submit the finished weekly roundup.",
-        "input_schema": RoundupDraft.model_json_schema(),
-    }
+    return strict_tool(
+        ROUNDUP_TOOL_NAME,
+        "Submit the finished weekly roundup.",
+        RoundupDraft.model_json_schema(),
+    )
 
 
 SUBMIT_ROUNDUP_TOOL = _build_roundup_tool_schema()
@@ -316,22 +369,13 @@ def generate_roundup(posts: list[dict]) -> GeneratedPost:
     )
     logger.info("calling Claude (%s) for weekly roundup of %d posts", MODEL, len(posts))
 
-    response = client.messages.create(
-        model=MODEL,
-        max_tokens=MAX_TOKENS,
-        extra_body=THINKING_BODY,
-        tools=[SUBMIT_ROUNDUP_TOOL],
-        tool_choice={"type": "tool", "name": ROUNDUP_TOOL_NAME},
-        messages=[{"role": "user", "content": prompt}],
+    draft = _generate_with_retries(
+        client,
+        tool=SUBMIT_ROUNDUP_TOOL,
+        prompt=prompt,
+        parse=_parse_roundup,
+        label="Roundup generation",
     )
-
-    tool_input = _extract_tool_input(response, ROUNDUP_TOOL_NAME)
-    try:
-        draft = RoundupDraft.model_validate(tool_input)
-    except ValidationError as exc:
-        raise BlogWriterError(
-            f"Claude roundup failed RoundupDraft validation: {exc}"
-        ) from exc
 
     sources = [
         GeneratedSource(

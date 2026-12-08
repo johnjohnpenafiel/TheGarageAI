@@ -268,3 +268,210 @@ def test_create_kwargs_exist_on_installed_sdk():
     sig = inspect.signature(anthropic.resources.messages.Messages.create)
     for kwarg in ("model", "max_tokens", "tools", "tool_choice", "messages", "extra_body"):
         assert kwarg in sig.parameters, f"{kwarg!r} not accepted by installed anthropic SDK"
+
+
+# --- retries (2026-12-07: Claude omitted meta_description, the run died) ---
+
+def _patch_anthropic_sequence(responses: list):
+    """Like _patch_anthropic, but messages.create() returns each response in turn."""
+    patcher = patch("services.blog_writer.anthropic.Anthropic")
+    mock_class = patcher.start()
+    mock_client = MagicMock()
+    mock_client.messages.create.side_effect = responses
+    mock_class.return_value = mock_client
+    return patcher, mock_client
+
+
+def test_missing_field_is_retried_and_recovers(monkeypatch):
+    """The exact Dec 7 failure: first response lacks meta_description, second is fine."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    incomplete = {k: v for k, v in VALID_TOOL_INPUT.items() if k != "meta_description"}
+    patcher, mock_client = _patch_anthropic_sequence(
+        [
+            _fake_response([_tool_use_block(incomplete)]),
+            _fake_response([_tool_use_block(VALID_TOOL_INPUT)]),
+        ]
+    )
+    try:
+        post = generate_post([_article()], format="Brief")
+    finally:
+        patcher.stop()
+
+    assert post.meta_description == VALID_TOOL_INPUT["meta_description"]
+    assert mock_client.messages.create.call_count == 2
+
+
+def test_missing_tool_call_is_retried_and_recovers(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    patcher, mock_client = _patch_anthropic_sequence(
+        [
+            _fake_response([_text_block("no tool")], stop_reason="end_turn"),
+            _fake_response([_tool_use_block(VALID_TOOL_INPUT)]),
+        ]
+    )
+    try:
+        post = generate_post([_article()])
+    finally:
+        patcher.stop()
+
+    assert post.slug == VALID_TOOL_INPUT["slug"]
+    assert mock_client.messages.create.call_count == 2
+
+
+def test_gives_up_after_max_attempts(monkeypatch):
+    from services.blog_writer import MAX_ATTEMPTS
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    incomplete = {k: v for k, v in VALID_TOOL_INPUT.items() if k != "meta_description"}
+    response = _fake_response([_tool_use_block(incomplete)])
+    patcher, mock_client = _patch_anthropic(response)
+    try:
+        with pytest.raises(BlogWriterError, match="meta_description"):
+            generate_post([_article()])
+    finally:
+        patcher.stop()
+
+    assert mock_client.messages.create.call_count == MAX_ATTEMPTS
+
+
+def test_api_errors_are_not_retried_by_the_writer(monkeypatch):
+    """API errors are the SDK's job (it retries them itself); the writer's loop
+    must not multiply them."""
+    import anthropic
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    patcher, mock_client = _patch_anthropic_sequence(
+        [anthropic.APIConnectionError(request=MagicMock())]
+    )
+    try:
+        with pytest.raises(anthropic.APIConnectionError):
+            generate_post([_article()])
+    finally:
+        patcher.stop()
+
+    assert mock_client.messages.create.call_count == 1
+
+
+def test_roundup_missing_field_is_retried_and_recovers(monkeypatch):
+    from services.blog_writer import ROUNDUP_TOOL_NAME, generate_roundup
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    draft = {
+        "title": "This Week",
+        "slug": "weekly-roundup",
+        "summary": "s",
+        "meta_description": "m",
+        "body": "b",
+        "tags": ["Voice AI"],
+    }
+
+    def roundup_response(tool_input: dict) -> MagicMock:
+        block = _tool_use_block(tool_input)
+        block.name = ROUNDUP_TOOL_NAME
+        return _fake_response([block])
+
+    incomplete = {k: v for k, v in draft.items() if k != "meta_description"}
+    patcher, mock_client = _patch_anthropic_sequence(
+        [roundup_response(incomplete), roundup_response(draft)]
+    )
+    try:
+        result = generate_roundup(
+            [{"title": "A", "summary": "s", "section": "CRM & Marketing", "slug": "a"}]
+        )
+    finally:
+        patcher.stop()
+
+    assert result.meta_description == "m"
+    assert mock_client.messages.create.call_count == 2
+
+
+# --- strict tool mode -----------------------------------------------------
+
+def _walk(node):
+    if isinstance(node, dict):
+        yield node
+        for value in node.values():
+            yield from _walk(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _walk(item)
+
+
+@pytest.mark.parametrize("tool_name", ["post", "roundup"])
+def test_tools_are_strict_and_strict_compatible(tool_name):
+    from services.blog_writer import SUBMIT_ROUNDUP_TOOL
+
+    tool = SUBMIT_POST_TOOL if tool_name == "post" else SUBMIT_ROUNDUP_TOOL
+    schema = tool["input_schema"]
+
+    assert tool["strict"] is True
+    assert "meta_description" in schema["required"]
+    for node in _walk(schema):
+        if node.get("type") == "object":
+            assert node.get("additionalProperties") is False
+    keywords = set()
+    for node in _walk(schema):
+        keywords |= {k for k in node if k not in ("properties", "$defs")}
+    assert not keywords & {"minLength", "maxLength", "pattern", "maxItems", "default"}
+
+
+def test_pydantic_still_enforces_rules_dropped_from_strict_schema():
+    """Strict mode drops slug pattern / tag max / min lengths from what the API
+    sees — the Pydantic model must still catch them (and trigger a retry)."""
+    from pydantic import ValidationError
+
+    for bad in (
+        {"slug": "Not A Slug"},
+        {"tags": ["Voice AI", "CRM", "Merchandising"]},
+        {"title": ""},
+    ):
+        with pytest.raises(ValidationError):
+            GeneratedPost.model_validate({**VALID_TOOL_INPUT, **bad})
+
+
+def test_installed_sdk_sends_strict_flag_on_the_wire(monkeypatch):
+    """The pinned SDK (0.40.0) predates `strict`. Mocks accept anything, so
+    send a real request through the real SDK into a fake transport and check
+    the JSON body actually carries `strict: true`."""
+    import json as _json
+
+    import anthropic
+    import httpx
+
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = _json.loads(request.content)
+        return httpx.Response(
+            200,
+            json={
+                "id": "msg_test",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-sonnet-5",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "toolu_test",
+                        "name": TOOL_NAME,
+                        "input": VALID_TOOL_INPUT,
+                    }
+                ],
+                "stop_reason": "tool_use",
+                "stop_sequence": None,
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+            },
+        )
+
+    real_client = anthropic.Anthropic(
+        api_key="test-key", http_client=httpx.Client(transport=httpx.MockTransport(handler))
+    )
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    with patch("services.blog_writer.anthropic.Anthropic", return_value=real_client):
+        post = generate_post([_article()])
+
+    assert post.slug == VALID_TOOL_INPUT["slug"]
+    sent_tool = captured["body"]["tools"][0]
+    assert sent_tool["strict"] is True
+    assert sent_tool["input_schema"]["additionalProperties"] is False
+    assert captured["body"]["thinking"] == {"type": "disabled"}
