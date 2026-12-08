@@ -28,11 +28,27 @@ from database import engine
 from models import Post, Source
 
 
+@pytest.fixture(autouse=True)
+def _never_send_real_email(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Docker passes the real root .env (incl. RESEND_API_KEY) into the test
+    container. Drop the key for every test so the sender seam can only ever
+    log — no test can email a real inbox."""
+    monkeypatch.delenv("RESEND_API_KEY", raising=False)
+    monkeypatch.delenv("ALERT_EMAIL", raising=False)
+
+
 @pytest.fixture
-def db() -> Generator[Session, None, None]:
+def db(monkeypatch: pytest.MonkeyPatch) -> Generator[Session, None, None]:
     connection = engine.connect()
     transaction = connection.begin()
     session = Session(bind=connection, join_transaction_mode="create_savepoint")
+    # Code that opens its OWN sessions via `database.SessionLocal` (the run
+    # recorder, the run-alert sender) must land in this test's transaction
+    # too, never in the real dev database.
+    monkeypatch.setattr(
+        "database.SessionLocal",
+        lambda: Session(bind=connection, join_transaction_mode="create_savepoint"),
+    )
     # Start every test from an empty posts table — isolates tests from
     # pre-existing dev rows and from any post a sibling test committed.
     # Sources first (FK → posts). Rolled back with the outer transaction.

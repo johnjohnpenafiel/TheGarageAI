@@ -2,6 +2,7 @@ import json
 import logging
 import os
 from collections.abc import Callable
+from contextvars import ContextVar
 from typing import TypeVar
 
 import anthropic
@@ -38,6 +39,13 @@ TOOL_NAME = "submit_post"
 # call — one bad response must not cost the whole scheduled run (2026-12-07).
 # API errors (rate limits, 5xx, timeouts) are retried by the SDK itself.
 MAX_ATTEMPTS = 3
+
+# Writer calls made by the most recent generate_post / generate_roundup in this
+# thread/context (None until one runs). Read by the run recorder so run history
+# shows when the retry kicked in; reset it before each run.
+last_writer_attempts: ContextVar[int | None] = ContextVar(
+    "last_writer_attempts", default=None
+)
 
 # Editorial point of view — threads through every post (PLANNING.md → v2 POV).
 POV_BLOCK = """Editorial point of view — operator-first, proof-over-hype:
@@ -228,6 +236,7 @@ def _generate_with_retries(
     that fails validation). Raises the last BlogWriterError if every attempt fails."""
     last_error: BlogWriterError | None = None
     for attempt in range(1, MAX_ATTEMPTS + 1):
+        last_writer_attempts.set(attempt)
         response = client.messages.create(
             model=MODEL,
             max_tokens=MAX_TOKENS,

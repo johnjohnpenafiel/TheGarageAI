@@ -48,7 +48,7 @@ The audience is dealership operators, automotive tech executives, and industry o
 ### Components
 
 - **Frontend** (`frontend/`): Next.js 16 (App Router) + React 19 + Tailwind CSS v4. Source layout is `src/app/`. Two route groups: `(public)` for The Garage AI blog (homepage, post pages, about) and `dashboard/` for the admin UI (overview, queue, scheduled, published, settings). NextAuth handles credential-based login for the admin only. No component library — UI is hand-built against the design tokens, with one shared `Button` (`components/button.tsx`).
-- **Backend** (`backend/`): Python + FastAPI. Routers: `auth.py`, `posts.py` (admin), `public.py` (public read-only), `pipeline.py`, `settings.py`. Services: `news_fetcher.py` (Perplexity, open-canvas sourcing), `content_classifier.py` (Haiku promo-vs-news + importance classifier), `blog_writer.py` (Claude, format-aware generation + Roundup), `pipeline.py` (`run_pipeline` + `run_roundup` orchestrators), `publisher.py` (status routing + `publish_due_posts` bulk-publisher), `evals.py` (in-loop generation-quality judge), `image_art_director.py` (Opus metaphor → image prompt) + `image_generator.py` (Recraft V4.1 cover image, fail-soft). Canonical category vocabulary lives in `taxonomy.py`. `scheduler.py` runs APScheduler in-process for the **Mon / Thu / Fri** cron — each day mapped to a format (Mon → Brief, Thu → Deep Dive, Fri → Roundup) — AND a 30-minute interval job (`scheduled-publisher`) that flips accepted posts whose `scheduled_at` has passed to `published` (30 min, not 1, so Neon can autosuspend between ticks). Both jobs finish with the **subscriber email sweep** (`services/subscriber_emailer.py`), which emails newly published posts to active subscribers via Resend — in the same DB wake-up, never as a separate interval job (see Email subscriptions below).
+- **Backend** (`backend/`): Python + FastAPI. Routers: `auth.py`, `posts.py` (admin), `public.py` (public read-only), `pipeline.py`, `settings.py`. Services: `news_fetcher.py` (Perplexity, open-canvas sourcing), `content_classifier.py` (Haiku promo-vs-news + importance classifier), `blog_writer.py` (Claude, format-aware generation + Roundup), `pipeline.py` (`run_pipeline` + `run_roundup` orchestrators), `run_recorder.py` (wraps every run and records it in `pipeline_runs`) + `run_alerts.py` (admin email when a scheduled run produces no post), `publisher.py` (status routing + `publish_due_posts` bulk-publisher), `evals.py` (in-loop generation-quality judge), `image_art_director.py` (Opus metaphor → image prompt) + `image_generator.py` (Recraft V4.1 cover image, fail-soft). Canonical category vocabulary lives in `taxonomy.py`. `scheduler.py` runs APScheduler in-process for the **Mon / Thu / Fri** cron — each day mapped to a format (Mon → Brief, Thu → Deep Dive, Fri → Roundup) — AND a 30-minute interval job (`scheduled-publisher`) that flips accepted posts whose `scheduled_at` has passed to `published` (30 min, not 1, so Neon can autosuspend between ticks). Both jobs finish with the **subscriber email sweep** (`services/subscriber_emailer.py`), which emails newly published posts to active subscribers via Resend — in the same DB wake-up, never as a separate interval job (see Email subscriptions below).
 - **Database**: PostgreSQL. Schema managed by SQLAlchemy models + Alembic migrations.
 - **External services**:
   - Anthropic Claude API (`claude-sonnet-5`) — blog generation. Also `claude-opus-4-8` for the per-post image art director.
@@ -200,6 +200,22 @@ Notes:
 | last_run_at | TIMESTAMP | |
 | next_run_at | TIMESTAMP | |
 
+### `pipeline_runs`
+One row per pipeline run, scheduled or manual (news run or Roundup). Written in its **own session**, separate from the run's transaction, so a crashed run (which rolls back everything it generated) still leaves a `failed` row.
+
+| Column | Type | Notes |
+|---|---|---|
+| id | UUID | PK |
+| trigger | VARCHAR | `scheduled` / `manual` (app-validated, not a DB enum) |
+| format | VARCHAR | `Brief` / `Deep Dive` / `Roundup` |
+| started_at | TIMESTAMP | indexed; set when the `running` row is inserted |
+| finished_at | TIMESTAMP | nullable; NULL while running |
+| outcome | VARCHAR | `running` / `published` / `pending_review` / `skipped` / `failed` |
+| skip_reason | VARCHAR | nullable; e.g. `below_threshold`, `no_posts_this_week` |
+| error | TEXT | nullable; exception type + message, truncated to 2000 chars |
+| writer_attempts | SMALLINT | nullable; blog-writer calls the run needed (1 = first try). NULL if the writer never ran |
+| post_id | UUID | nullable FK → posts, `ON DELETE SET NULL` |
+
 ## API contracts
 
 > **Auth model (three layers):** (1) `frontend/src/proxy.ts` (the Next.js 16 middleware) guards the `/dashboard/*` *pages* — unauthenticated requests redirect to `/login`. (2) Each `/api/*` proxy route to a protected endpoint verifies the NextAuth session via `getToken` (401 if logged out), then attaches the shared `BACKEND_API_SECRET` as `Authorization: Bearer <secret>` on the server-to-server call (`frontend/src/lib/proxy-backend.ts`). (3) The backend enforces that secret on the protected routers (`posts`, `pipeline`, `settings`) via the `require_api_key` dependency — a missing/incorrect header returns 401. `/public/*`, `/auth/*`, and `/health` are deliberately open. The secret lives only in server env (root `.env` / `frontend/.env.local`), never in the browser, and must match on both sides (and on Render + Vercel in prod).
@@ -244,8 +260,9 @@ Notes:
 ### Pipeline
 | Method | Path | Description |
 |---|---|---|
-| POST | `/pipeline/run` | Manually trigger a pipeline run. Optional body `{format: "Brief" \| "Deep Dive"}` (default `Deep Dive`). |
-| GET | `/pipeline/status` | Last run time, next scheduled run, current status |
+| POST | `/pipeline/run` | Manually trigger a pipeline run. Optional body `{format: "Brief" \| "Deep Dive" \| "Roundup"}` (default `Deep Dive`); `Roundup` runs `run_roundup`. Recorded in `pipeline_runs` as `manual`. The dashboard's Run-now button sends the chosen format. |
+| GET | `/pipeline/status` | Last run time, next scheduled run, current status, and `missed_run_at`: the latest scheduled slot with no scheduled run recorded (the job never fired), else null |
+| GET | `/pipeline/runs` | Recent runs, newest first (`?limit=`, 1–50, default 10) |
 
 ### Settings
 | Method | Path | Description |
@@ -330,7 +347,8 @@ The Friday run does **not** fetch news. `run_roundup` reads the week's own `publ
 ### Scheduling
 - APScheduler cron in-process — **Monday, Thursday, and Friday at 8:00 AM**, all hardcoded. Each day is tied to a format: **Mon → Brief, Thu → Deep Dive, Fri → Roundup** (`WEEKDAY_FORMATS` in `scheduler.py`). Mon/Thu run the news pipeline; Fri runs `run_roundup`.
 - Cadence is fixed in code, not exposed in the Settings UI.
-- Manual trigger always available from the dashboard.
+- Manual trigger always available from the dashboard, with a Brief / Deep Dive / Roundup picker.
+- **Run history + alerts** (`feature-plans/pipeline-run-history.md`): every run goes through `execute_recorded_run` (`services/run_recorder.py`) and leaves a `pipeline_runs` row. A **scheduled** run that fails or skips emails the admin (`services/run_alerts.py`; recipient `ALERT_EMAIL`, else the admin user's email; fail-soft). Manual runs never alert. `next_run_at` advances after every fire, failed or not. Runs stuck in `running` for 30+ min (process died mid-run) are closed as `failed` on boot and on each 30-min tick. A run that never fired can't email (the thing that's down is the thing that sends) — the dashboard flags it via `missed_run_at` instead.
 
 ## Constraints and non-negotiables
 

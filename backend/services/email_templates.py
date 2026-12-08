@@ -147,3 +147,44 @@ def confirmation_email(to: str, confirm_token: str) -> OutgoingEmail:
         html=html,
         text=text,
     )
+
+
+def run_alert_email(
+    to: str,
+    *,
+    format: str,
+    outcome: str,
+    detail: str,
+    started_at: str,
+) -> OutgoingEmail:
+    """Admin alert: a scheduled run produced no post (failed or skipped)."""
+    dashboard = f"{public_site_url()}/dashboard"
+    headline = (
+        f"The scheduled {format} failed." if outcome == "failed"
+        else f"The scheduled {format} was skipped."
+    )
+    html = _shell(
+        f'<div style="font-family:{_MONO};font-size:12px;letter-spacing:.16em;'
+        f'text-transform:uppercase;color:{_ORANGE};margin-bottom:14px">// Pipeline alert</div>'
+        f'<h1 style="font-size:26px;line-height:1.15;margin:0 0 16px;color:{_INK}">'
+        f"{escape(headline)} No post went out.</h1>"
+        f'<p style="font-family:{_MONO};font-size:12px;letter-spacing:.06em;color:{_MUTE};'
+        f'margin:0 0 8px">Started {escape(started_at)}</p>'
+        f'<pre style="font-family:{_MONO};font-size:12px;line-height:1.5;color:{_INK};'
+        f"white-space:pre-wrap;word-break:break-word;background:#242424;padding:14px;"
+        f'margin:0 0 24px">{escape(detail)}</pre>'
+        f"{_button(dashboard, 'Open the dashboard')}"
+        f'<p style="font-size:13px;line-height:1.5;color:{_MUTE};margin:28px 0 0">'
+        "You can re-run it from the dashboard with Run now.</p>"
+    )
+    text = (
+        f"PIPELINE ALERT\n\n{headline} No post went out.\n"
+        f"Started {started_at}\n\n{detail}\n\n"
+        f"Dashboard: {dashboard}\nYou can re-run it from the dashboard with Run now.\n"
+    )
+    return OutgoingEmail(
+        to=to,
+        subject=f"[Garage AI] Scheduled {format} {outcome} — no post today",
+        html=html,
+        text=text,
+    )
