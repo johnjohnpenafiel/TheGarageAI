@@ -5,6 +5,10 @@ import { useState } from "react";
 import { Button } from "@/components/button";
 import { usePipelineStatus } from "@/components/dashboard/pipeline-status-context";
 import {
+  defaultRunFormat,
+  RunFormatPicker,
+} from "@/components/dashboard/run-format-picker";
+import {
   runResultToast,
   useToast,
 } from "@/components/dashboard/toast-context";
@@ -12,6 +16,7 @@ import {
   PipelineConflictError,
   triggerPipelineRun,
   type PipelineRunResult,
+  type RunFormat,
 } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
@@ -25,6 +30,7 @@ export function TriggerPipelineButton({
   onStarted,
 }: TriggerPipelineButtonProps) {
   const [pending, setPending] = useState(false);
+  const [format, setFormat] = useState<RunFormat>(() => defaultRunFormat());
   const [error, setError] = useState<string | null>(null);
   const { markStarted, markFinished } = usePipelineStatus();
   const toast = useToast();
@@ -35,7 +41,7 @@ export function TriggerPipelineButton({
     markStarted();
     onStarted?.();
     try {
-      const result = await triggerPipelineRun();
+      const result = await triggerPipelineRun(format);
       onCompleted?.(result);
       toast(runResultToast(result));
     } catch (e) {
@@ -51,7 +57,8 @@ export function TriggerPipelineButton({
   }
 
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex flex-col gap-3">
+      <RunFormatPicker value={format} onChange={setFormat} disabled={pending} />
       <Button
         size="lg"
         disabled={pending}
@@ -62,7 +69,7 @@ export function TriggerPipelineButton({
         )}
         data-testid="overview-trigger-pipeline"
       >
-        {pending ? "Running…" : "Trigger Pipeline"}
+        {pending ? "Running…" : `Run ${format}`}
       </Button>
       {error && (
         <p

@@ -235,7 +235,7 @@ def test_status_endpoint_shape(client: TestClient, db: Session) -> None:
     response = client.get("/pipeline/status")
     assert response.status_code == 200
     body = response.json()
-    assert set(body.keys()) == {"last_run_at", "next_run_at", "state"}
+    assert set(body.keys()) == {"last_run_at", "next_run_at", "state", "missed_run_at"}
     assert body["next_run_at"] is None
     assert body["state"] == "idle"
 

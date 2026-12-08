@@ -6,6 +6,10 @@ import { signOut, useSession } from "next-auth/react";
 import { Button } from "@/components/button";
 import { usePipelineStatus } from "@/components/dashboard/pipeline-status-context";
 import {
+  defaultRunFormat,
+  RunFormatPicker,
+} from "@/components/dashboard/run-format-picker";
+import {
   runResultToast,
   useToast,
 } from "@/components/dashboard/toast-context";
@@ -17,6 +21,7 @@ import {
   type PipelineRunResult,
   type PublishingMode,
   type Settings,
+  type RunFormat,
 } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
@@ -63,6 +68,7 @@ export function SettingsClient() {
   const [runPending, setRunPending] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
   const [runResult, setRunResult] = useState<PipelineRunResult | null>(null);
+  const [runFormat, setRunFormat] = useState<RunFormat>(() => defaultRunFormat());
 
   useEffect(() => {
     let cancelled = false;
@@ -106,7 +112,7 @@ export function SettingsClient() {
     setRunResult(null);
     markStarted();
     try {
-      const result = await triggerPipelineRun();
+      const result = await triggerPipelineRun(runFormat);
       setRunResult(result);
       toast(runResultToast(result));
       // Refresh settings so LAST RUN / NEXT RUN reflect the new timestamps.
@@ -195,6 +201,12 @@ export function SettingsClient() {
             </p>
           </div>
 
+          <RunFormatPicker
+            value={runFormat}
+            onChange={setRunFormat}
+            disabled={runPending}
+          />
+
           <Button
             size="lg"
             disabled={runPending}
@@ -205,7 +217,7 @@ export function SettingsClient() {
             )}
             data-testid="trigger-pipeline-run"
           >
-            {runPending ? "Running…" : "Trigger Manual Run"}
+            {runPending ? "Running…" : `Run ${runFormat}`}
           </Button>
 
           <dl className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -239,7 +251,9 @@ export function SettingsClient() {
             >
               {runResult.skipped
                 ? `Skipped — ${runResult.reason}`
-                : `Published — ${runResult.slug}`}
+                : runResult.status === "published"
+                  ? `Published — ${runResult.slug}`
+                  : `Sent to review — ${runResult.slug}`}
             </p>
           )}
           {runError && (

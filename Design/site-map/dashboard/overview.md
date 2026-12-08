@@ -6,21 +6,32 @@
 
 ```
 Overview
+├── Missed Run Banner                 ← only when /pipeline/status reports missed_run_at
+│                                        (a scheduled 08:00 run that never started);
+│                                        destructive-bordered plain rectangle
 ├── Top Row (Status + Quick Actions side-by-side on desktop, stacked below lg)
-│   ├── // 01 Status (SectionHeader + StatusList)
+│   ├── Status (SectionHeader + StatusList)
 │   │   └── Stat Items:
 │   │       ├── Posts Published
 │   │       ├── Pending Review        ← activates orange when > 0
+│   │       ├── Subscribers           ← active subscriber count
 │   │       ├── Mode                  ← Auto / Approve Only
-│   │       ├── Last Run              ← relative timestamp
+│   │       ├── Last Run              ← newest run's outcome (state color) · relative time;
+│   │       │                            falls back to settings.last_run_at with no history
 │   │       └── Next Run              ← weekday date · time
-│   └── // 02 Quick Actions
-│       ├── Trigger Pipeline Button   ← primary; drives started/completed refresh
+│   └── Quick Actions
+│       ├── Run Format Picker         ← Brief / Deep Dive / Roundup (sm outline = active);
+│       │                                defaults to today's scheduled format
+│       ├── Run Button                ← primary "Run <format>"; drives started/completed refresh
 │       └── Go To Queue Button        ← outline; dims (not hides) when pending = 0
-├── // 03 Featured
+├── Recent Runs (SectionHeader + RecentRuns)
+│   └── Run Rows (newest first, last 8) ← when · format · SCHED/MANUAL · outcome
+│                                        (state color) · "N tries" when the writer retried;
+│                                        error / skip reason line underneath
+├── Featured
 │   └── Featured Spotlight            ← pinned post readout, or the
 │                                        "no post pinned" empty panel
-└── Overview Footer                   ← product/version (left) · attribution (right)
+└── Overview Footer                   ← product/version
 ```
 
-Behavior worth naming: the page polls **Pipeline Status** (fast while running) and refreshes counts when a run finishes.
+Behavior worth naming: the page polls **Pipeline Status** (fast while running) and refreshes counts and the run list when a run starts and finishes.

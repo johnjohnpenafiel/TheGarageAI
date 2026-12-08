@@ -11,6 +11,7 @@ import {
   getSettings,
   getSubscriberStats,
   listPosts,
+  type PipelineRun,
   type PipelineStatus,
   type PostListItem,
   type PublishingMode,
@@ -22,6 +23,9 @@ import {
 } from "@/lib/utils";
 
 import { GoToQueueButton } from "./go-to-queue-button";
+import { MissedRunBanner } from "./missed-run-banner";
+import { RecentRuns } from "./recent-runs";
+import { outcomeStyle } from "./run-outcome";
 import { StatusList } from "./status-list";
 import { TriggerPipelineButton } from "./trigger-pipeline-button";
 
@@ -45,6 +49,12 @@ export function OverviewClient() {
   const [featured, setFeatured] = useState<PostListItem | null>(null);
   const [mode, setMode] = useState<PublishingMode | null>(null);
   const [subscriberCount, setSubscriberCount] = useState<number | null>(null);
+  const [runsRefresh, setRunsRefresh] = useState(0);
+  const [latestRun, setLatestRun] = useState<PipelineRun | null>(null);
+  const handleRunsLoaded = useCallback(
+    (runs: PipelineRun[]) => setLatestRun(runs[0] ?? null),
+    [],
+  );
 
   const prevStateRef = useRef<PipelineStatus["state"] | null>(null);
 
@@ -68,6 +78,7 @@ export function OverviewClient() {
             // Non-fatal — counts will catch up on next transition.
           }
           refreshPending();
+          setRunsRefresh((n) => n + 1);
         }
 
         const delay =
@@ -149,6 +160,8 @@ export function OverviewClient() {
         : { last_run_at: null, next_run_at: null, state: "running" },
     );
     prevStateRef.current = "running";
+    // Show the new `running` row.
+    setRunsRefresh((n) => n + 1);
   }, []);
 
   const handlePipelineCompleted = useCallback(
@@ -166,6 +179,7 @@ export function OverviewClient() {
           // Non-fatal: the polling loop will catch up.
         }
         refreshPending();
+        setRunsRefresh((n) => n + 1);
       })();
     },
     [refreshPending],
@@ -191,12 +205,16 @@ export function OverviewClient() {
   }
 
   const lastRunAt = pipeline?.last_run_at ?? null;
+  const missedRunAt = pipeline?.missed_run_at ?? null;
+  const latestStyle = latestRun ? outcomeStyle(latestRun.outcome) : null;
   const nextRunAt = pipeline?.next_run_at ?? null;
   const pending = pendingCount ?? 0;
   const published = publishedCount ?? 0;
 
   return (
     <div className="flex min-h-full flex-col gap-10">
+      {missedRunAt && <MissedRunBanner missedAt={missedRunAt} />}
+
       {/* Status + Quick Actions share the top row on desktop — the status
           readout only needs ~half the width, so the actions fill the rest.
           They stack below lg. */}
@@ -232,7 +250,20 @@ export function OverviewClient() {
             },
             {
               label: "Last Run",
-              value: formatRelative(lastRunAt),
+              // From run history when there is any (shows failures too);
+              // settings.last_run_at only moves on success or skip.
+              value:
+                latestRun && latestStyle ? (
+                  <span>
+                    <span style={{ color: latestStyle.color }}>
+                      {latestStyle.label}
+                    </span>
+                    {" · "}
+                    {formatRelative(latestRun.started_at)}
+                  </span>
+                ) : (
+                  formatRelative(lastRunAt)
+                ),
               testId: "stat-last-run",
             },
             {
@@ -257,6 +288,11 @@ export function OverviewClient() {
           </div>
         </section>
       </div>
+
+      <section className="flex flex-col gap-5">
+        <SectionHeader label="Recent Runs" />
+        <RecentRuns refreshKey={runsRefresh} onLoaded={handleRunsLoaded} />
+      </section>
 
       <section className="flex flex-col gap-5">
         <SectionHeader label="Featured" />

@@ -56,3 +56,6 @@ Generation-eval pass/fail readout; appears in card footer bands and the Review P
 | `pipeline-status-dot.tsx` | **Pipeline Status Dot** — ● IDLE / ● RUNNING readout in the sidebar |
 | `toast-context.tsx` | **Toasts** — transient run-result notifications |
 | `featured-spotlight.tsx` | **Featured Spotlight** — readout of the pinned post (Overview + Published) |
+| `run-format-picker.tsx` | **Run Format Picker** — Brief / Deep Dive / Roundup choice for manual runs (Overview + Settings) |
+| `overview/recent-runs.tsx` | **Recent Runs** — run-history rows with outcome state colors (Overview) |
+| `overview/missed-run-banner.tsx` | **Missed Run Banner** — scheduled run that never started (Overview) |
